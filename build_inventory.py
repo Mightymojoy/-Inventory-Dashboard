@@ -403,6 +403,39 @@ def load_matching(wb):
     return mapping
 
 
+def build_color_vocab(entries):
+    """颜色词表：取自匹配表出现过的颜色值（排除 ICON 变体等非颜色名）。
+    entries：load_matching(...).values() 的 dict，或颜色字符串的可迭代对象。"""
+    vocab = set()
+    for e in entries:
+        c = (e.get("color") if isinstance(e, dict) else e) or ""
+        c = str(c).strip()
+        if len(c) >= 2 and "ICON" not in c and c not in ("#N/A", "N/A"):
+            vocab.add(c)
+    return vocab
+
+
+def reconcile_color(name, color, vocab):
+    """颜色护栏（2026-12-17）：匹配表颜色与商品名称明显矛盾时，以名称解析为准。
+    背景：匹配表（勿删）由旧表复制而来，PISTACHIO PLUS STRIPED TRUNK 系 2605 的
+    颜色被整列错位（烟白被标炭黑、炭黑被标棕褐），导致按颜色查看/筛选时 SKU 看似丢失。
+    判据（三条全中才纠正，避免误伤同义表述）：
+      ① 表内颜色是词表里的合法颜色；② 商品名称里不含该颜色；
+      ③ 名称里恰好出现另一个词表颜色，且两词字面无包含、无共字
+         （如 蓝色/航海蓝 视为同义，不判冲突）。
+    返回 (采用的颜色, 纠正说明或 None)。"""
+    color = str(color or "").strip()
+    name = name or ""
+    if not color or color not in vocab or not name or color in name:
+        return color, None
+    cands = [v for v in vocab
+             if v != color and v in name and v not in color and color not in v
+             and not (set(v) & set(color))]
+    if len(cands) == 1:
+        return cands[0], "匹配表颜色=%s，商品名称含=%s → 采用 %s" % (color, cands[0], cands[0])
+    return color, None
+
+
 # ---------------- 主计算 ----------------
 def find_source_sheet(wb):
     """自动识别主数据 sheet：找含『商家编码』表头的 sheet（兼容 新格式 Sheet1 / 老格式 ERP库存数据源）。"""
@@ -739,6 +772,9 @@ def compute(path=XLSX_PATH):
     wb = openpyxl.load_workbook(path, data_only=True)
     has_matching = "匹配表（勿删）" in wb.sheetnames
     matching = load_matching(wb) if has_matching else {}
+    # 颜色护栏词表（2026-12-17）：来自匹配表自身的合法颜色值
+    _color_vocab = build_color_vocab(matching.values()) if matching else set()
+    _color_fixed = []
     has_arrival_plan = "供应链提货计划表" in wb.sheetnames
 
     # ===== 1. 主数据源 =====
@@ -850,6 +886,12 @@ def compute(path=XLSX_PATH):
         mt_has = bool(mt and (mt["color"] or mt["size"]))
         if mt_has:
             color = mt["color"] or pick_attr(r, f_size, f_size2) or ""
+            # 颜色护栏（2026-12-17）：匹配表颜色与商品名称矛盾时以名称为准，并留告警
+            _new_color, _cnote = reconcile_color(name, color, _color_vocab)
+            if _cnote:
+                color = _new_color
+                _color_fixed.append("%s %s（%s）" % (code_str, sku_no, _cnote))
+                print("[warn] 颜色护栏 · %s %s：%s" % (code_str, sku_no, _cnote), file=sys.stderr)
             size = mt["size"] or ""
             if size and color and size == color:
                 size = ""   # 匹配表尺寸列复制了颜色名（无真实尺寸），视为空
