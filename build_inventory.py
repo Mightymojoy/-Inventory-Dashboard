@@ -35,6 +35,7 @@ OUT_DIR = os.path.dirname(os.path.abspath(__file__))
 XLSX_PATH = os.path.join(OUT_DIR, "库存-每日.xlsx")   # 每日更新表（新格式单 sheet，或含多 sheet 的老格式）
 OUT_JSON = os.path.join(OUT_DIR, "inventory_data.json")
 ARRIVAL_SYNC_XLSX = os.path.join(OUT_DIR, "入库明细同步.xlsx")   # 到货进度表（按日期命名 sheet，取最新）
+FIND_SWITCH_XLSX = os.path.join(OUT_DIR, "find ito 库存切换同步.xlsx")   # FIND 切换同步表：非find(旧/下线) ↔ find(新) 货品编码配对
 
 # 每日刷新使用当日日期
 TODAY = datetime.date.today()
@@ -768,6 +769,102 @@ def apply_prelaunch_gate(skus, arrival_path=None, stale_days=None, catalog=None)
     return changed, stocking
 
 
+# ---------------- 下线 SKU 标记（FIND 切换同步表，2026-12-31） ----------------
+# 背景：同一商品存在「非find（旧编码，下线产品）」与「find（新编码，名称带 FIND ITO）」两版并存。
+# 以切换表中的成对货品编码为唯一依据（不靠名称模糊匹配，避免 2026版/TRUNK 等名称差异漏配或错配）；
+# 只给旧编码打「下线SKU」标记并记录替代款，不改库存/可发/缺货预警等任何统计口径。
+def _xlsx_serial_date(v):
+    try:
+        n = float(v)
+    except (TypeError, ValueError):
+        return ""
+    if n < 20000 or n > 80000:
+        return ""
+    return (datetime.date(1899, 12, 30) + datetime.timedelta(days=int(n))).isoformat()
+
+
+def load_find_switch_map(path=FIND_SWITCH_XLSX):
+    """读取 FIND 切换同步表 → [{old_code, old_name, new_code, new_name, sync_date}]。
+    文件缺失/损坏时返回 []（不阻断构建，看板只是没有下线标记）。"""
+    if not os.path.exists(path):
+        print("[warn] 未找到 FIND 切换同步表，跳过下线SKU标记: %s" % path, file=sys.stderr)
+        return []
+    try:
+        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        ws = wb[wb.sheetnames[0]]
+        rows = list(ws.iter_rows(values_only=True))
+        wb.close()
+    except Exception as e:
+        print("[warn] 读取 FIND 切换同步表失败，跳过下线SKU标记: %s" % e, file=sys.stderr)
+        return []
+    if not rows:
+        return []
+    header = [str(x or "").strip().lower() for x in rows[0]]
+    def _col(pred, default):
+        for i, h in enumerate(header):
+            if pred(h):
+                return i
+        return default
+    c_oc = _col(lambda h: h.startswith("货品编码") and "非" in h, 0)
+    c_on = _col(lambda h: h.startswith("货品名称") and "非" in h, 1)
+    c_nc = _col(lambda h: h.startswith("货品编码") and "find" in h and "非" not in h, 2)
+    c_nn = _col(lambda h: h.startswith("货品名称") and "find" in h and "非" not in h, 3)
+    c_ts = _col(lambda h: "时间" in h, 6)
+    def _g(r, i):
+        return r[i] if (i is not None and i < len(r)) else None
+    out = []
+    for r in rows[1:]:
+        oc = str(_g(r, c_oc) or "").strip().upper()
+        nc = str(_g(r, c_nc) or "").strip().upper()
+        if not oc or not nc:
+            continue
+        out.append({
+            "old_code": oc,
+            "old_name": str(_g(r, c_on) or "").strip(),
+            "new_code": nc,
+            "new_name": str(_g(r, c_nn) or "").strip(),
+            "sync_date": _xlsx_serial_date(_g(r, c_ts)),
+        })
+    print("[info] FIND 切换同步表载入 %d 对（非find → find）" % len(out), file=sys.stderr)
+    return out
+
+
+def apply_down_sku_flags(skus, catalog, accessories, pairs):
+    """给切换表中「非find（旧编码）」的在册条目打下线标记；返回留档记录。"""
+    idx = {p["old_code"]: p for p in pairs}
+    hit = {}
+    for coll_name, coll in (("skus", skus), ("catalog", catalog), ("accessories", accessories)):
+        for it in coll:
+            # 切换表的「货品编码」= JSON 的 sku（货品编号，如 CP2ST2506S24RED04B000），
+            # 不是 code（商家编码=条码）；两者都比对，优先 sku，兼容未来表头口径变化。
+            cands = [str(it.get("sku") or "").strip().upper(), str(it.get("code") or "").strip().upper()]
+            p = next((idx[c] for c in cands if c and c in idx), None)
+            if not p:
+                continue
+            it["down_sku"] = True
+            it["down_status"] = "下线SKU"
+            it["down_replaced_by"] = p["new_code"]
+            it["down_replaced_by_name"] = p["new_name"]
+            it["down_sync_date"] = p["sync_date"]
+            hit.setdefault(p["old_code"], set()).add(coll_name)
+    rec_pairs = []
+    for p in pairs:
+        h = hit.get(p["old_code"], set())
+        rec_pairs.append({
+            "old_code": p["old_code"], "old_name": p["old_name"],
+            "new_code": p["new_code"], "new_name": p["new_name"],
+            "sync_date": p["sync_date"],
+            "in_skus": "skus" in h, "in_catalog": "catalog" in h,
+        })
+    return {
+        "source_count": len(pairs),
+        "down_in_skus": sum(1 for x in rec_pairs if x["in_skus"]),
+        "down_in_catalog": sum(1 for x in rec_pairs if x["in_catalog"]),
+        "basis": "成对货品编码（非find 旧码 → find 新码）；旧码打「下线SKU」标，统计口径不变",
+        "pairs": rec_pairs,
+    }
+
+
 def compute(path=XLSX_PATH):
     wb = openpyxl.load_workbook(path, data_only=True)
     has_matching = "匹配表（勿删）" in wb.sheetnames
@@ -997,6 +1094,17 @@ def compute(path=XLSX_PATH):
         else:
             print("[warn] 配件赠品无可用数据源（旧表不导出该分类、全量导出不可用）",
                   file=sys.stderr)
+
+    # ===== 1.8 下线 SKU 标记（FIND 切换同步表，2026-12-31）=====
+    # 仅加标注字段（down_sku 等），不动 kf / 库存 / level / lifecycle，汇总口径与数量保持不变。
+    _find_pairs = load_find_switch_map()
+    down_sku_record = apply_down_sku_flags(skus, catalog, accessories, _find_pairs) if _find_pairs else {
+        "source_count": 0, "down_in_skus": 0, "down_in_catalog": 0,
+        "basis": "FIND 切换同步表缺失或为空，未做下线SKU标记", "pairs": []}
+    if down_sku_record.get("source_count"):
+        print("[info] 下线SKU标记：切换表 %d 对，其中在售SKU %d 个、商品总览 %d 个已打标" % (
+            down_sku_record["source_count"], down_sku_record["down_in_skus"],
+            down_sku_record["down_in_catalog"]), file=sys.stderr)
 
     # ===== 2. 到货进度 =====
     # 优先级：① 入库明细同步.xlsx（取最新日期 sheet，按货品编号关联）② 供应链提货计划表（按条形码关联）
@@ -1236,6 +1344,7 @@ def compute(path=XLSX_PATH):
         },
         "kpi": kpi,
         "lifecycle": lifecycle,
+        "down_sku_switch": down_sku_record,   # 下线SKU留档：FIND 切换表配对 + 本轮实际打标情况（2026-12-31）
         "health": health,
         "categories": categories,
         "arrival_timeline": arrival_timeline,

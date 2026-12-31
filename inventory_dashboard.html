@@ -69,6 +69,7 @@
   tbody tr:hover{background:#fbfaf7}
   td.name{max-width:430px;white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.5}
   .pill{display:inline-block;padding:2px 9px;border-radius:20px;font-size:11.5px;font-weight:600;color:#fff}
+  .tag-down{display:inline-block;padding:1px 6px;margin-right:6px;border-radius:4px;font-size:11px;font-weight:600;line-height:1.5;color:#fff;background:#6b7280;vertical-align:1px;white-space:nowrap}
   .num{font-variant-numeric:tabular-nums;text-align:right}
   .neg{color:var(--red)}
   /* 到货 timeline */
@@ -368,9 +369,13 @@
           <label>系列</label>
           <select id="catalogSeries"><option value="__all__">全部</option></select>
         </div>
+        <div class="filter-item">
+          <label>SKU 标记</label>
+          <select id="catalogDown"><option value="__all__">全部</option><option value="down">仅看下线SKU</option><option value="normal">非下线SKU</option></select>
+        </div>
         <div class="filter-item filter-search">
           <label>搜索 SKU</label>
-          <div class="search"><span class="ic">⌕</span><input id="catalogSearch" placeholder="商品名称 / 编码 / 货品编号"></div>
+          <div class="search"><span class="ic">⌕</span><input id="catalogSearch" placeholder="商品名称 / 编码 / 货品编号 / 下线"></div>
         </div>
         <div class="filter-meta"><span class="badge" id="catalogCount"></span></div>
       </div>
@@ -660,6 +665,15 @@ window.onerror=function(m,s,l,c,e){var b=document.getElementById('jsError');b.st
   }
 
   /* 通用表格构建 + 搜索 + 排序 */
+  /* 下线SKU标记（2026-12-31）：商品名称前加灰色「下线SKU」标签；仅展示标记，不改任何统计口径 */
+  function downTag(r){return (r&&r.down_sku)?'<span class="tag-down" title="下线SKU（已由 FIND 版替代）">下线SKU</span>':'';}
+  /* 搜索「下线」可直接筛出被标记为下线SKU的记录（2026-12-31） */
+  function downQ(s,q){return !!(s&&s.down_sku&&q&&(q==='下线'||q==='下线sku'||q==='下线sku '||q==='下架'));}
+  function cellHtml(r,c){
+    var v=c.f?c.f(r):(r[c.k]!=null?r[c.k]:'-');
+    if(c.k==='name'&&r&&r.down_sku) v=downTag(r)+v;
+    return '<td class="'+(c.cls||'')+'">'+v+'</td>';
+  }
   function buildTable(tableId,rows,cols,sortDefault){
     var tb=document.getElementById(tableId);var tbody=tb.querySelector('tbody');
     tbody._rows=rows;tbody._cols=cols;tbody._sort=sortDefault||cols[0].k;tbody._asc=true;
@@ -673,7 +687,7 @@ window.onerror=function(m,s,l,c,e){var b=document.getElementById('jsError');b.st
     if(!rows.length){
       tbody.innerHTML='<tr><td colspan="'+cols.length+'" class="empty">'+(tbody._empty||'无数据')+'</td></tr>';
     }else{
-      tbody.innerHTML=rows.map(function(r){var click=r._click?' onclick="openDetail(\''+r._id+'\')" style="cursor:pointer"':'';return '<tr'+click+'>'+cols.map(function(c){return '<td class="'+(c.cls||'')+'">'+(c.f?c.f(r):(r[c.k]!=null?r[c.k]:'-'))+'</td>';}).join('')+'</tr>';}).join('');
+      tbody.innerHTML=rows.map(function(r){var click=r._click?' onclick="openDetail(\''+r._id+'\')" style="cursor:pointer"':'';return '<tr'+click+'>'+cols.map(function(c){return cellHtml(r,c);}).join('')+'</tr>';}).join('');
     }
     // 排序表头
     tb.querySelectorAll('th').forEach(function(th){var key=th.getAttribute('data-k');if(key)th.onclick=function(){if(tbody._sort===key)tbody._asc=!tbody._asc;else{tbody._sort=key;tbody._asc=true;}paint(tb);};});
@@ -776,7 +790,7 @@ window.onerror=function(m,s,l,c,e){var b=document.getElementById('jsError');b.st
         if(life!=='__all__' && s.lifecycle!==life) return false;
         if(lv!=='__all__' && s.level!==lv) return false;
         if(ct!=='__all__' && s.cat!==ct) return false;
-        if(q && !((s.name||'').toLowerCase().indexOf(q)>=0) && !((''+s.code).toLowerCase().indexOf(q)>=0)) return false;
+        if(q && !((s.name||'').toLowerCase().indexOf(q)>=0) && !((''+s.code).toLowerCase().indexOf(q)>=0) && !downQ(s,q)) return false;
         return true;
       });
       rows.forEach(function(r){r._id=r.code;r._click=true;});
@@ -841,7 +855,7 @@ window.onerror=function(m,s,l,c,e){var b=document.getElementById('jsError');b.st
         if(lv!=='__all__' && s.level!==lv) return false;
         if(ct!=='__all__' && s.cat!==ct) return false;
         if(sr!=='__all__' && s.series!==sr) return false;
-        if(q && !((s.name||'').toLowerCase().indexOf(q)>=0) && !((''+s.code).toLowerCase().indexOf(q)>=0)) return false;
+        if(q && !((s.name||'').toLowerCase().indexOf(q)>=0) && !((''+s.code).toLowerCase().indexOf(q)>=0) && !downQ(s,q)) return false;
         return true;
       });
       rows.forEach(function(r){r._id=r.code;r._click=true;});
@@ -945,6 +959,7 @@ window.onerror=function(m,s,l,c,e){var b=document.getElementById('jsError');b.st
     var selSer=opts.seriesId?document.getElementById(opts.seriesId):null;
     var selStatus=opts.statusId?document.getElementById(opts.statusId):null;
     var selLife=opts.lifeId?document.getElementById(opts.lifeId):null;   /* 生命周期筛选（2026-10-27） */
+    var selDown=opts.downId?document.getElementById(opts.downId):null;   /* SKU标记筛选（2026-12-31） */
     selCat.innerHTML='<option value="__all__">全部</option>'+cats.map(function(c){return '<option value="'+c+'">'+c+'</option>';}).join('');
     if(selStatus && opts.statusOptions){
       selStatus.innerHTML='<option value="__all__">全部</option>'+opts.statusOptions.map(function(s){return '<option value="'+s+'">'+s+'</option>';}).join('');
@@ -963,15 +978,19 @@ window.onerror=function(m,s,l,c,e){var b=document.getElementById('jsError');b.st
     function renderTable(){
       var cat=selCat.value, ser=selSer?selSer.value:'__all__', status=selStatus?selStatus.value:'__all__';
       var life=selLife?selLife.value:'__all__';
+      var down=selDown?selDown.value:'__all__';
       var q=(document.getElementById(opts.searchId).value||'').trim().toLowerCase();
       var rows=baseRows.filter(function(s){
+        if(down==='down' && !s.down_sku) return false;
+        if(down==='normal' && s.down_sku) return false;
         if(cat!=='__all__' && s.cat!==cat) return false;
         if(ser!=='__all__' && s.series!==ser) return false;
         if(status!=='__all__' && s.level!==status) return false;
         if(life!=='__all__' && (s.lifecycle||s.status||'在售')!==life) return false;
         if(q && !((s.name||'').toLowerCase().indexOf(q)>=0)
              && !((''+s.code).toLowerCase().indexOf(q)>=0)
-             && !((''+s.sku||'').toLowerCase().indexOf(q)>=0)) return false;
+             && !((''+s.sku||'').toLowerCase().indexOf(q)>=0)
+             && !downQ(s,q)) return false;
         return true;
       });
       rows.forEach(function(r){r._id=r.code;r._click=true;});
@@ -986,6 +1005,8 @@ window.onerror=function(m,s,l,c,e){var b=document.getElementById('jsError');b.st
       if(ser!=='__all__') tag.push('系列·'+ser);
       if(status!=='__all__') tag.push('状态·'+status);
       if(life!=='__all__') tag.push('生命周期·'+life);
+      if(down==='down') tag.push('仅看下线SKU');
+      if(down==='normal') tag.push('非下线SKU');
       var sub=document.getElementById(opts.subId);
       if(sub) sub.textContent=tag.length?'当前：'+tag.join(' / '):(opts.defaultSub||'');
       if(opts.summary) opts.summary(rows);
@@ -994,6 +1015,7 @@ window.onerror=function(m,s,l,c,e){var b=document.getElementById('jsError');b.st
     if(selSer) selSer.onchange=renderTable;
     if(selStatus) selStatus.onchange=renderTable;
     if(selLife) selLife.onchange=renderTable;
+    if(selDown) selDown.onchange=renderTable;
     document.getElementById(opts.searchId).oninput=renderTable;
     updateSeries();renderTable();
   }
@@ -1003,6 +1025,7 @@ window.onerror=function(m,s,l,c,e){var b=document.getElementById('jsError');b.st
     makeFilterTable(rows,{
       catId:'catalogCat',seriesId:'catalogSeries',searchId:'catalogSearch',
       lifeId:'catalogLife', lifeOptions:['在售','停采','未上市','定制'],
+      downId:'catalogDown',
       tableId:'catalogTable',countId:'catalogCount',subId:'catalogSub',
       sortBy:'code',
       defaultSub:'全量正品目录（含停采 / 未上市），按『匹配表（勿删）』口径设计',
@@ -1150,6 +1173,10 @@ window.onerror=function(m,s,l,c,e){var b=document.getElementById('jsError');b.st
       +'② '+((lr.renewed_series||[]).map(function(x){return x.series+'（'+x.colors.join('/')+'）';}).join('、')||'PISTACHIO STRIPED（炭黑/烟白）')
       +' 名称带 <code>'+(lr.year_mark||'2026')+'</code>版 或 <code>TRUNK</code> → 新版·在售，两者都没有 → 旧版·停采；'
       +'③ 分类以「停采」开头 → <b>停采</b>。</p>';
+    /* 下线SKU标记（2026-12-31）：旧版仍展示，仅打标记录，不改口径 */
+    html+='<p><b>下线SKU标记</b>（2026-12-31）：同一商品同时存在旧版（非 FIND）与 FIND 版时，旧版仍正常展示，'
+      +'名称前加灰色「<span class="tag-down">下线SKU</span>」标签，详情中记录对应的 FIND 替代 SKU 与切换同步日期；'
+      +'仅作标记，不影响库存、可发、缺货与预警等任何统计口径。</p>';
     /* 上市切换（2026-11-20）：原「未上市」判据全线停用 */
     html+='<p><b>上市切换</b>（2026-11-20）：原「未上市」三条判据（名称含 <code>'+(lr.upcoming_mark||'FIND ITO')+'</code>、'
       +'人工名称片段、人工编码名单）已<b>停用</b>，涉及 72 个 SKU 全部归入<b>在售</b>。'
@@ -1228,6 +1255,13 @@ window.onerror=function(m,s,l,c,e){var b=document.getElementById('jsError');b.st
           return b.map(function(x){return String(x.date).replace(/^\d{4}-/,'')+' ×'+x.qty;}).join('　');
         })()]
       ];
+      /* 下线SKU（2026-12-31）：详情里记录标记 + FIND 替代款 + 切换同步日期 */
+      if(s.down_sku){
+        rows.unshift(['SKU 标记','<span class="tag-down">下线SKU</span>']);
+        if(s.down_replaced_by) rows.push(['替代 SKU', s.down_replaced_by]);
+        if(s.down_replaced_by_name) rows.push(['替代 SKU 名称', s.down_replaced_by_name]);
+        if(s.down_sync_date) rows.push(['切换同步日期', s.down_sync_date]);
+      }
       /* 若该 SKU 有缺货档案，补上缺货概要（否则从总览点进来只看得到库存字段） */
       if(hRec){
         rows.push(['缺过次数',(hRec.episodes==null?1:hRec.episodes)+' 次']);

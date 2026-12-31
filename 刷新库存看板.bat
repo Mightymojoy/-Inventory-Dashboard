@@ -1,4 +1,5 @@
 @echo off
+chcp 936 >nul
 title ITO 库存看板 · 每日刷新
 setlocal
 
